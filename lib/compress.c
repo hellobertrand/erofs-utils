@@ -2352,6 +2352,30 @@ static int z_erofs_build_compr_cfgs(struct erofs_importer *im,
 		bh->op = &erofs_drop_directly_bhops;
 	}
 #endif
+#ifdef HAVE_LIBZXC
+	if (sbi->available_compr_algs & (1 << Z_EROFS_COMPRESSION_ZXC)) {
+		struct {
+			__le16 size;
+			struct z_erofs_zxc_cfgs z;
+		} __packed zalg = {
+			.size = cpu_to_le16(sizeof(struct z_erofs_zxc_cfgs)),
+			.z = {
+				.blocksizebits = ilog2(max_dict_size
+						[Z_EROFS_COMPRESSION_ZXC]),
+			}
+		};
+
+		bh = erofs_battach(bh, META, sizeof(zalg));
+		if (IS_ERR(bh)) {
+			DBG_BUGON(1);
+			return PTR_ERR(bh);
+		}
+		erofs_mapbh(NULL, bh->block);
+		ret = erofs_dev_write(sbi, 0, &zalg, erofs_btell(bh, false),
+				      sizeof(zalg));
+		bh->op = &erofs_drop_directly_bhops;
+	}
+#endif
 	return ret;
 }
 

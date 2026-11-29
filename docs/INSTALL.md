@@ -8,6 +8,7 @@ The following libraries are required or optional, depending on the features you 
 * `libuuid` for UUID generation
 * `LZ4` 1.9.3 or later for LZ4/LZ4HC support[^1]
 * `libzstd` for Zstandard support
+* `libzxc` 1.0.0 or later for ZXC support
 * `XZ Utils` 5.3.2alpha or later for MicroLZMA support (5.4 or later is strongly recommended)
 * `libfuse` 2.6 or later, or `libfuse3`, for `erofsfuse`
 * `libxml2` and `json-c` for OCI registry support

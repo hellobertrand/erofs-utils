@@ -77,6 +77,10 @@ if ENABLE_LIBZSTD
 liberofs_la_CFLAGS += ${libzstd_CFLAGS}
 liberofs_la_SOURCES += compressor_libzstd.c
 endif
+if ENABLE_LIBZXC
+liberofs_la_CFLAGS += ${libzxc_CFLAGS}
+liberofs_la_SOURCES += compressor_zxc.c
+endif
 if ENABLE_XXHASH
 liberofs_la_CFLAGS += ${libxxhash_CFLAGS}
 else
