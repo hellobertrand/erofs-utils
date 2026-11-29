@@ -158,6 +158,7 @@ struct erofs_sb_info {
 	struct erofs_buffer_head *bh_devt;
 	bool useqpl;
 	bool sb_valid;
+	u8 zxc_blocksizebits;
 	u32 metazone_startblk;
 };
 

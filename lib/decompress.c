@@ -10,7 +10,8 @@
 #include "erofs/print.h"
 
 #if defined(HAVE_LIBZSTD) || defined(HAVE_QPL) || defined(HAVE_LIBDEFLATE) || \
-    defined(HAVE_ZLIB) || defined(HAVE_LIBLZMA) || defined(LZ4_ENABLED)
+    defined(HAVE_ZLIB) || defined(HAVE_LIBLZMA) || defined(LZ4_ENABLED) || \
+    defined(HAVE_LIBZXC)
 static unsigned int z_erofs_fixup_insize(const u8 *padbuf, unsigned int padbufsize)
 {
 	unsigned int inputmargin;
@@ -100,6 +101,123 @@ out_free_buff:
 	if (buff)
 		free(buff);
 	return err;
+}
+#endif
+
+#ifdef HAVE_LIBZXC
+#include <zxc_buffer.h>
+#include <zxc_constants.h>
+#include <zxc_error.h>
+#include "erofs/lock.h"
+
+struct z_erofs_zxc_ws {
+	struct z_erofs_zxc_ws *next;
+	zxc_dctx *dctx;
+	void *buf;
+	size_t bufsize;
+};
+static struct z_erofs_zxc_ws *z_erofs_zxc_wslist;
+static EROFS_DEFINE_MUTEX(z_erofs_zxc_mutex);
+
+static struct z_erofs_zxc_ws *z_erofs_zxc_get_ws(void)
+{
+	struct z_erofs_zxc_ws *ws;
+
+	erofs_mutex_lock(&z_erofs_zxc_mutex);
+	ws = z_erofs_zxc_wslist;
+	if (ws)
+		z_erofs_zxc_wslist = ws->next;
+	erofs_mutex_unlock(&z_erofs_zxc_mutex);
+	if (ws)
+		return ws;
+
+	ws = calloc(1, sizeof(*ws));
+	if (!ws)
+		return NULL;
+	ws->dctx = zxc_create_dctx();
+	if (!ws->dctx) {
+		free(ws);
+		return NULL;
+	}
+	return ws;
+}
+
+static void z_erofs_zxc_put_ws(struct z_erofs_zxc_ws *ws)
+{
+	erofs_mutex_lock(&z_erofs_zxc_mutex);
+	ws->next = z_erofs_zxc_wslist;
+	z_erofs_zxc_wslist = ws;
+	erofs_mutex_unlock(&z_erofs_zxc_mutex);
+}
+
+static int z_erofs_decompress_zxc(struct z_erofs_decompress_req *rq)
+{
+	char *src = rq->in, *dest = rq->out;
+	unsigned int inputmargin, blocksize;
+	struct z_erofs_zxc_ws *ws;
+	size_t capacity = 0;
+	int64_t dsize;
+	int ret = 0;
+
+	inputmargin = z_erofs_fixup_insize((u8 *)src, rq->inputsize);
+	if (inputmargin >= rq->inputsize)
+		return -EFSCORRUPTED;
+
+	blocksize = 1U << rq->sbi->zxc_blocksizebits;
+	if (!rq->sbi->zxc_blocksizebits || rq->decodedlength > blocksize)
+		return -EFSCORRUPTED;
+
+	ws = z_erofs_zxc_get_ws();
+	if (!ws)
+		return -ENOMEM;
+
+	if (rq->decodedskip || rq->partial_decoding) {
+		/* blocks always decode in full, whatever decodedlength is */
+		capacity = zxc_decompress_block_bound(rq->partial_decoding ?
+				blocksize : rq->decodedlength);
+		if (!capacity) {
+			ret = -EFSCORRUPTED;
+			goto out;
+		}
+		if (capacity > ws->bufsize) {
+			void *buf = realloc(ws->buf, capacity);
+
+			if (!buf) {
+				ret = -ENOMEM;
+				goto out;
+			}
+			ws->buf = buf;
+			ws->bufsize = capacity;
+		}
+		dest = ws->buf;
+		dsize = zxc_decompress_block(ws->dctx, src + inputmargin,
+					     rq->inputsize - inputmargin,
+					     dest, capacity);
+	} else {
+		dsize = zxc_decompress_block_safe(ws->dctx, src + inputmargin,
+						  rq->inputsize - inputmargin,
+						  dest, rq->decodedlength);
+	}
+
+	if (dsize < 0) {
+		erofs_err("ZXC decompress failed: %s", zxc_error_name(dsize));
+		ret = -EFSCORRUPTED;
+		goto out;
+	}
+	if (rq->partial_decoding ? (uint64_t)dsize < rq->decodedlength :
+				   (uint64_t)dsize != rq->decodedlength) {
+		erofs_err("ZXC decompress length mismatch: got %lld, expected %u",
+			  (long long)dsize, rq->decodedlength);
+		ret = -EFSCORRUPTED;
+		goto out;
+	}
+
+	if (capacity)
+		memcpy(rq->out, dest + rq->decodedskip,
+		       rq->decodedlength - rq->decodedskip);
+out:
+	z_erofs_zxc_put_ws(ws);
+	return ret;
 }
 #endif
 
@@ -583,6 +701,10 @@ int z_erofs_decompress(struct z_erofs_decompress_req *rq)
 	if (rq->alg == Z_EROFS_COMPRESSION_ZSTD)
 		return z_erofs_decompress_zstd(rq);
 #endif
+#ifdef HAVE_LIBZXC
+	if (rq->alg == Z_EROFS_COMPRESSION_ZXC)
+		return z_erofs_decompress_zxc(rq);
+#endif
 	return -EOPNOTSUPP;
 }
 
@@ -610,6 +732,35 @@ static int z_erofs_load_lz4_config(struct erofs_sb_info *sbi,
 		sbi->available_compr_algs = 1 << Z_EROFS_COMPRESSION_LZ4;
 	}
 	sbi->lz4.max_distance = distance;
+	return 0;
+}
+
+static int z_erofs_load_zxc_config(struct erofs_sb_info *sbi,
+				   struct erofs_super_block *dsb,
+				   void *data, int size)
+{
+	struct z_erofs_zxc_cfgs *zxc = data;
+	unsigned int i;
+
+	if (!zxc || size < sizeof(struct z_erofs_zxc_cfgs)) {
+		erofs_err("invalid zxc cfgs, size=%u", size);
+		return -EINVAL;
+	}
+
+	if (zxc->blocksizebits < Z_EROFS_ZXC_MIN_BLOCKSIZE_BITS ||
+	    zxc->blocksizebits > Z_EROFS_ZXC_MAX_BLOCKSIZE_BITS) {
+		erofs_err("unsupported zxc block size 2^%u",
+			  zxc->blocksizebits);
+		return -EOPNOTSUPP;
+	}
+
+	for (i = 0; i < sizeof(zxc->reserved); ++i) {
+		if (zxc->reserved[i]) {
+			erofs_err("unsupported zxc cfgs (reserved bytes set)");
+			return -EOPNOTSUPP;
+		}
+	}
+	sbi->zxc_blocksizebits = zxc->blocksizebits;
 	return 0;
 }
 
@@ -648,6 +799,8 @@ int z_erofs_parse_cfgs(struct erofs_sb_info *sbi, struct erofs_super_block *dsb)
 			ret = z_erofs_load_lz4_config(sbi, dsb, data, size);
 		else if (alg == Z_EROFS_COMPRESSION_DEFLATE)
 			ret = z_erofs_load_deflate_config(sbi, dsb, data, size);
+		else if (alg == Z_EROFS_COMPRESSION_ZXC)
+			ret = z_erofs_load_zxc_config(sbi, dsb, data, size);
 		free(data);
 		if (ret)
 			break;
