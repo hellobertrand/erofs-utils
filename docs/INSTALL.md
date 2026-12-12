@@ -8,6 +8,7 @@ The following libraries are required or optional, depending on the features you 
 * `libuuid` for UUID generation
 * `LZ4` 1.9.3 or later for LZ4/LZ4HC support[^1]
 * `libzstd` for Zstandard support
+* `libzxc` 1.1.0 or later for ZXC support (experimental, needs `--with-libzxc`)[^2]
 * `XZ Utils` 5.3.2alpha or later for MicroLZMA support (5.4 or later is strongly recommended)
 * `libfuse` 2.6 or later, or `libfuse3`, for `erofsfuse`
 * `libxml2` and `json-c` for OCI registry support
@@ -15,6 +16,9 @@ The following libraries are required or optional, depending on the features you 
 
 [^1]: LZ4 versions earlier than 1.9.3 are not recommended due to known bugs in `LZ4_compress_destSize()`,
 `LZ4_compress_HC_destSize()`, and `LZ4_decompress_safe_partial()`.
+
+[^2]: Linux cannot mount ZXC-compressed images. They can only be read in userspace, with `fsck.erofs --extract`,
+`dump.erofs` or `erofsfuse`.
 
 ## Configure and Build
 

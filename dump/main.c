@@ -719,7 +719,10 @@ static void erofsdump_show_superblock(void)
 		minkver = max(minkver, 606U);
 	if ((g_sbi.available_compr_algs >> Z_EROFS_COMPRESSION_ZSTD) & 1)
 		minkver = max(minkver, 610U);
-	if (minkver)
+	if ((g_sbi.available_compr_algs >> Z_EROFS_COMPRESSION_ZXC) & 1)
+		fputs("\nRequired upstream Linux kernel version:       unsupported (zxc)\n",
+		      stdout);
+	else if (minkver)
 		fprintf(stdout, "\nRequired upstream Linux kernel version:       %u.%u\n",
 			minkver / 100, minkver % 100);
 	else
