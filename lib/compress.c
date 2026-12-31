@@ -2371,6 +2371,7 @@ static int z_erofs_build_compr_cfgs(struct erofs_importer *im,
 			}
 		};
 
+		sbi->zxc_blocksizebits = zalg.z.blocksizebits;
 		bh = erofs_battach(bh, META, sizeof(zalg));
 		if (IS_ERR(bh)) {
 			DBG_BUGON(1);
